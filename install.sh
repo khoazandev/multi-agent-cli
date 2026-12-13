@@ -2,6 +2,25 @@
 
 set -euo pipefail
 
+assume_yes=0
+while (($# > 0)); do
+    case "$1" in
+        -y|--yes)
+            assume_yes=1
+            shift
+            ;;
+        -h|--help)
+            printf 'Usage: bash install.sh [--yes|-y]\n'
+            printf '  -y, --yes  Allow downloading and running the external agy installer without prompting.\n'
+            exit 0
+            ;;
+        *)
+            printf 'Unknown option: %s\nUsage: bash install.sh [--yes|-y]\n' "$1" >&2
+            exit 2
+            ;;
+    esac
+done
+
 if [[ "$(uname -s)" != Linux || "$(uname -m)" != x86_64 ]]; then
     printf 'This installer supports x86_64 Linux, including Ubuntu on WSL.\n' >&2
     exit 1
@@ -24,7 +43,7 @@ export PATH="$bin_dir:$PATH"
 
 download_verified() {
     local url=$1 expected=$2 output=$3
-    curl -fLsS --retry 2 --connect-timeout 15 --max-time 180 "$url" -o "$output"
+    curl -fLsS --proto '=https' --tlsv1.2 --retry 2 --connect-timeout 15 --max-time 180 "$url" -o "$output"
     if ! has_digest "$expected" "$output"; then
         printf 'Checksum mismatch for %s.\n' "$url" >&2
         exit 1
@@ -55,7 +74,7 @@ fi
 
 go_version='go1.26.8'
 go_command=$(command -v go || true)
-if [[ -z "$go_command" || "$(GOTOOLCHAIN=local "$go_command" version)" != "go version $go_version linux/amd64" ]]; then
+if [[ -z "$go_command" || "$(GOTOOLCHAIN=local "$go_command" version 2>/dev/null || true)" != "go version $go_version linux/amd64" ]]; then
     download_verified "https://go.dev/dl/$go_version.linux-amd64.tar.gz" \
         'd0f743b33e8d8945e6b1f432edd15785c70507121d6e2a723b21285eddf8b57b' "$stage/go.tar.gz"
     tar -xzf "$stage/go.tar.gz" -C "$stage"
@@ -69,9 +88,29 @@ fi
         -o "$stage/agys" .
 )
 
+agy_installer_url='https://antigravity.google/cli/install.sh'
 if ! command -v agy >/dev/null; then
-    curl -fLsS --retry 2 --connect-timeout 15 --max-time 90 \
-        https://antigravity.google/cli/install.sh -o "$stage/install-agy.sh"
+    printf 'Antigravity CLI (agy) is not installed.\n'
+    printf 'External installer URL: %s\n' "$agy_installer_url"
+    printf 'This external script is downloaded from Google and is not pinned to a local SHA-256 checksum.\n'
+    if [[ "$assume_yes" -ne 1 ]]; then
+        if [[ ! -t 0 ]]; then
+            printf 'Refusing to run external installer in non-interactive mode without --yes.\n' >&2
+            printf 'Inspect %s or rerun with --yes (-y) to allow running it.\n' "$agy_installer_url" >&2
+            exit 1
+        fi
+        printf 'Download and run %s? [y/N] ' "$agy_installer_url"
+        read -r confirm || confirm=''
+        case "$confirm" in
+            [yY]|[yY][eE][sS]) ;;
+            *)
+                printf 'Aborted before running external installer (%s).\n' "$agy_installer_url" >&2
+                exit 1
+                ;;
+        esac
+    fi
+    curl -fLsS --proto '=https' --tlsv1.2 --retry 2 --connect-timeout 15 --max-time 90 \
+        "$agy_installer_url" -o "$stage/install-agy.sh"
     bash "$stage/install-agy.sh"
 fi
 

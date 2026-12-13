@@ -25,7 +25,7 @@ jobs:
         run: |
           bash -n install.sh
           fixture_herdr="$RUNNER_TEMP/herdr"
-          curl -fLsS --retry 2 --max-time 120 \
+          curl -fLsS --proto '=https' --tlsv1.2 --retry 2 --max-time 120 \
             https://github.com/herdrdev/herdr/releases/download/v0.9.5/herdr-linux-x86_64 \
             -o "$fixture_herdr"
           printf '%s  %s\n' 14d9e8bc8b4a9e0118d77c32266f76d461f09b40342eb23752960bd89f59929d "$fixture_herdr" | sha256sum -c -

@@ -127,6 +127,9 @@ impl Desktop {
                 self.next_refresh = Instant::now() + Duration::from_secs(5);
                 match result {
                     Ok(snapshot) => {
+                        if !self.loaded {
+                            self.error = None;
+                        }
                         self.data = snapshot;
                         self.loaded = true;
                         if let Some(selected) = &self.selected
@@ -274,7 +277,7 @@ impl Desktop {
                             };
                             ui.label(RichText::new(label).color(tint).size(13.0));
                         });
-                        if zone.response.clicked() {
+                        if zone.response.interact(egui::Sense::click()).clicked() {
                             self.selected = Some(account.name.clone());
                         }
                         if let Some(project) = payload {
@@ -332,8 +335,17 @@ impl Desktop {
                     ui.label(RichText::new("Thả thư mục vào đây").color(ACCENT).strong().size(16.0));
                     ui.label(RichText::new("Kéo từ Explorer để thêm repo. Kéo tên dự án sang tài khoản bên trái để đổi.").color(MUTED).size(13.0));
                 });
+            let mut clear_error = false;
             if let Some(error) = &self.error {
-                ui.label(RichText::new(error).color(Color32::from_rgb(160, 44, 32)));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(error).color(Color32::from_rgb(160, 44, 32)));
+                    if ui.small_button("×").clicked() {
+                        clear_error = true;
+                    }
+                });
+            }
+            if clear_error {
+                self.error = None;
             }
             ui.add_space(12.0);
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -607,9 +619,14 @@ impl Desktop {
                                         ui.horizontal(|ui| {
                                             ui.vertical(|ui| {
                                                 ui.label(RichText::new(&session.title).strong().size(14.0));
+                                                let prefix = if session.updated_at.is_empty() {
+                                                    String::new()
+                                                } else {
+                                                    format!("{} · ", session.updated_at)
+                                                };
                                                 let meta = format!(
-                                                    "{} · ID: {}{}",
-                                                    session.updated_at,
+                                                    "{}ID: {}{}",
+                                                    prefix,
                                                     session.id,
                                                     if session.current { " · Gần nhất" } else { "" }
                                                 );

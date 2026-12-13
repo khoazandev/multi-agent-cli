@@ -59,6 +59,21 @@ class DesktopApiTests(unittest.TestCase):
                 desktop_main(workbench, ["assign", "one", "new-acc"])
                 launch_mock.assert_called_once_with(workbench, "--assign", "one", "new-acc")
 
+    def test_add_escapes_leading_dash_name_and_focus_handles_missing_workspace(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(workbench, "load_projects", return_value=[]), \
+                    patch("desktop_api.launch") as launch_mock, \
+                    patch("desktop_api.snapshot", return_value={"accounts": [], "projects": [], "server_running": False, "client_attached": False}):
+                desktop_main(workbench, ["add", "--", "-demo", folder, "acc-a"])
+                self.assertIn("--name=-demo", launch_mock.call_args.args)
+            project = workbench.Project("one", "One", Path(folder), ("acc-a",))
+            with patch.object(workbench, "load_projects", return_value=[project]), \
+                    patch("desktop_api.launch"), \
+                    patch.object(workbench, "server_environment", return_value={}), \
+                    patch.object(workbench, "find_workspace", return_value=None):
+                with self.assertRaisesRegex(RuntimeError, "Pane chưa khởi động"):
+                    desktop_main(workbench, ["focus", "one"])
+
 
 if __name__ == "__main__":
     unittest.main()

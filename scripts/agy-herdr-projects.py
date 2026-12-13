@@ -72,15 +72,73 @@ def project_for(number):
                    linux_home / "projects" / f"agy-{suffix}", (f"acc-{suffix}",))
 
 
+def ensure_private_dir(path, boundary=None):
+    """Create a directory tree and enforce 0o700 from boundary down to path."""
+    target = Path(path)
+    boundary_path = Path(boundary) if boundary is not None else target
+    if target == boundary_path:
+        chain = [target]
+    elif boundary_path in target.parents:
+        chain = [boundary_path]
+        current = boundary_path
+        for part in target.relative_to(boundary_path).parts:
+            current = current / part
+            chain.append(current)
+    else:
+        chain = [target]
+    if chain[0].parent != chain[0]:
+        chain[0].parent.mkdir(parents=True, exist_ok=True)
+    for directory in chain:
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if not directory.is_symlink():
+            os.chmod(directory, 0o700)
+
+
+def ensure_private_file(path):
+    target = Path(path)
+    if target.is_file() and not target.is_symlink():
+        os.chmod(target, 0o600)
+
+
+def _open_private_append(path, binary=False):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, 0o600)
+    try:
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, 0o600)
+        return os.fdopen(fd, "ab" if binary else "a")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def harden_profile_permissions(profile_dir, root):
+    ensure_private_dir(profile_dir, root)
+    for rel_path in credential_paths:
+        candidate = profile_dir / rel_path
+        if candidate.exists() and not candidate.is_symlink():
+            ensure_private_dir(candidate.parent, profile_dir)
+            ensure_private_file(candidate)
+    ensure_private_file(profile_dir / ".workbench-seeded-token")
+
+
 def _atomic_write(path, writer):
-    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
-        temporary = Path(out.name)
-        try:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as out:
+            temporary = Path(out.name)
+            if hasattr(os, "fchmod"):
+                os.fchmod(out.fileno(), 0o600)
+            else:
+                os.chmod(temporary, 0o600)
             writer(out)
             out.flush()
             os.fsync(out.fileno())
-            temporary.replace(path)
-        finally:
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
             temporary.unlink(missing_ok=True)
 
 
@@ -222,9 +280,9 @@ def prepare_projects(projects, root):
         for account in project.profiles:
             profile = project.runtime_profile(account)
             profile_dir = root / "profiles" / profile
-            profile_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            harden_profile_permissions(profile_dir, root)
             manifest = profile_dir / ".gemini" / "config" / "skills.json"
-            manifest.parent.mkdir(parents=True, exist_ok=True)
+            ensure_private_dir(manifest.parent, root)
             try:
                 content = json.loads(manifest.read_text(encoding="utf-8"))
             except FileNotFoundError:
@@ -237,6 +295,8 @@ def prepare_projects(projects, root):
             if not any(isinstance(entry, dict) and entry.get("path") == str(shared_skills) for entry in entries):
                 entries.append({"path": str(shared_skills)})
                 write_json(manifest, content)
+            else:
+                ensure_private_file(manifest)
 
 
 def saved_google_login(path):
@@ -266,7 +326,8 @@ def profile_login_with_mtime(profile_dir):
 
 def reuse_account_login(project, account, projects, root):
     """Seed only the OAuth credential for a new slot using the same account alias."""
-    profiles = root.resolve() / "profiles"
+    resolved_root = root.resolve()
+    profiles = resolved_root / "profiles"
     target = profiles / project.runtime_profile(account)
     for path in credential_paths:
         if (target / path).is_symlink():
@@ -280,6 +341,7 @@ def reuse_account_login(project, account, projects, root):
     target_login, target_mtime = profile_login_with_mtime(target)
     target_hash = None
     if target_login is not None:
+        harden_profile_permissions(target, resolved_root)
         target_hash = hashlib.sha256(target_login["token"]["refresh_token"].encode()).hexdigest()
         recorded_hash = None
         if seeded_marker.is_file():
@@ -317,7 +379,7 @@ def reuse_account_login(project, account, projects, root):
     if target_login is not None and (source_hash == target_hash or best_mtime < target_mtime):
         return False
 
-    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_private_dir(destination.parent, resolved_root)
     write_json(destination, best_login)
     write_text_private(seeded_marker, source_hash + "\n")
     return True
@@ -360,10 +422,16 @@ def server_environment():
     env = client_environment()
     config = state_dir / "config"
     settings = config / "herdr" / "config.toml"
-    settings.parent.mkdir(parents=True, exist_ok=True)
+    ensure_private_dir(settings.parent, state_dir)
+    ensure_private_dir(state_dir / "herdr-state", state_dir)
     if not settings.exists():
-        settings.write_text("onboarding = false\n\n[session]\nresume_agents_on_restore = false\n"
-                            "\n[update]\nversion_check = false\n", encoding="utf-8")
+        write_text_private(
+            settings,
+            "onboarding = false\n\n[session]\nresume_agents_on_restore = false\n"
+            "\n[update]\nversion_check = false\n",
+        )
+    else:
+        ensure_private_file(settings)
     env["XDG_CONFIG_HOME"] = str(config)
     env["XDG_STATE_HOME"] = str(state_dir / "herdr-state")
     env["HERDR_CONFIG_PATH"] = str(settings)
@@ -410,7 +478,7 @@ def start_server(env):
     if status["running"]:
         return False
     log_path = state_dir / "server.log"
-    with log_path.open("ab") as log:
+    with _open_private_append(log_path, binary=True) as log:
         subprocess.Popen([*herdr_command(), "server"], env=env,
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                          start_new_session=True)
@@ -428,15 +496,28 @@ def session_file(project, profile):
     return state_dir / "conversations" / project.id / profile
 
 
-def pane_command(project, fresh):
+def allow_skip_permissions(env=None):
+    source = os.environ if env is None else env
+    return (
+        source.get("MULTI_AGENT_CLI_DANGEROUSLY_SKIP_PERMISSIONS") == "1"
+        and source.get("MULTI_AGENT_CLI_ASK_PERMISSIONS") != "1"
+    )
+
+
+def pane_command(project, fresh, dangerously_skip_permissions=False):
     command = [str(bin_dir / "agy-herdr-projects"), "run", project.runtime_profile(project.profile)]
+    extra_args = []
     if not fresh:
         try:
             latest = session_file(project, project.profile).read_text(encoding="utf-8").strip()
         except FileNotFoundError:
-            return command
+            latest = ""
         if conversation_id.fullmatch(latest):
-            command += ["--", f"--conversation={latest}"]
+            extra_args.append(f"--conversation={latest}")
+    if dangerously_skip_permissions:
+        extra_args.append("--dangerously-skip-permissions")
+    if extra_args:
+        command += ["--", *extra_args]
     return command
 
 
@@ -481,7 +562,7 @@ def is_client_attached():
     path = client_lock_path()
     if path.exists():
         try:
-            with path.open("a") as lock:
+            with _open_private_append(path) as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -497,8 +578,8 @@ def is_client_attached():
 
 
 def attach_herdr_client(env):
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    lock = client_lock_path().open("a")
+    ensure_private_dir(state_dir)
+    lock = _open_private_append(client_lock_path())
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.set_inheritable(lock.fileno(), True)
@@ -524,7 +605,7 @@ def wait_for_project_unlock(project_id, timeout=5.0):
     if not lock_path.exists():
         return
     deadline = time.monotonic() + timeout
-    with lock_path.open("a") as lock:
+    with _open_private_append(lock_path) as lock:
         while time.monotonic() < deadline:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -546,7 +627,7 @@ def close_project_pane(env, workspace_id, pane_id, project_id=None):
         wait_for_project_unlock(project_id)
 
 
-def sync_panes(env, projects, starting, fresh, target_ids=None):
+def sync_panes(env, projects, starting, fresh, target_ids=None, dangerously_skip_permissions=False):
     workspace_id = find_workspace(env)
     if workspace_id is None:
         created = herdr(env, "workspace", "create", "--cwd", str(linux_home), "--label", workspace_label, "--focus")
@@ -572,7 +653,7 @@ def sync_panes(env, projects, starting, fresh, target_ids=None):
         create_project_tab(socket_path, workspace_id, label, [{
             "repo": project.repo,
             "label": project.pane_label,
-            "command": pane_command(project, fresh),
+            "command": pane_command(project, fresh, dangerously_skip_permissions=dangerously_skip_permissions),
         } for project in group])
 
     if len(matched) + len(missing) > 0:
@@ -626,6 +707,8 @@ def transcript_title(transcript_path):
             entry = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(entry, dict):
+            continue
         if entry.get("type") == "USER_INPUT" or entry.get("source") == "USER_EXPLICIT":
             title = clean_conversation_title(entry.get("content", ""))
             if title and not title.startswith("/"):
@@ -661,6 +744,8 @@ def list_project_conversations(project, account, root, limit=20):
                 item = json.loads(line)
             except ValueError:
                 continue
+            if not isinstance(item, dict):
+                continue
             conv_id = item.get("conversationId")
             if not isinstance(conv_id, str) or not conversation_id.fullmatch(conv_id):
                 continue
@@ -668,7 +753,10 @@ def list_project_conversations(project, account, root, limit=20):
             if isinstance(raw_display, str) and raw_display.startswith("[AGYS_INTERNAL_"):
                 continue
             title = clean_conversation_title(raw_display)
-            workspace = item.get("workspace") or ""
+            raw_workspace = item.get("workspace")
+            if raw_workspace is not None and not isinstance(raw_workspace, str):
+                continue
+            workspace = raw_workspace or ""
             timestamp = item.get("timestamp") or 0
             if not isinstance(timestamp, (int, float)):
                 timestamp = 0
@@ -688,9 +776,16 @@ def list_project_conversations(project, account, root, limit=20):
                     existing["timestamp"] = float(timestamp)
 
     results = []
+    root_cache = {}
     for conv_id, info in history_entries.items():
         workspace = info["workspace"]
-        if not workspace or repo_root(Path(workspace)) != expected_root:
+        if not workspace:
+            continue
+        resolved_root = root_cache.get(workspace)
+        if resolved_root is None:
+            resolved_root = repo_root(Path(workspace))
+            root_cache[workspace] = resolved_root
+        if resolved_root != expected_root:
             continue
         mtime = info["timestamp"] / 1000.0 if info["timestamp"] > 0 else 0.0
         artifact = None
@@ -708,7 +803,7 @@ def list_project_conversations(project, account, root, limit=20):
                             artifact = candidate
                 except OSError:
                     continue
-            if not fallback_title and transcript.is_file() and not transcript.is_symlink():
+            if not info["title"] and not fallback_title and transcript.is_file() and not transcript.is_symlink():
                 fallback_title = transcript_title(transcript)
         if artifact is None:
             continue
@@ -748,17 +843,21 @@ def has_resumable_conversation(profile_root, profile, conv_id, project_repo):
         if not history.is_file():
             continue
         try:
-            for line in history.read_text(encoding="utf-8", errors="ignore").splitlines():
-                if conv_id not in line:
-                    continue
-                entry = json.loads(line)
-                if entry.get("conversationId") != conv_id:
-                    continue
-                workspace = entry.get("workspace")
-                if workspace and repo_root(Path(workspace)) == expected_root:
-                    return True
-        except (OSError, ValueError):
+            lines = history.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError:
             continue
+        for line in lines:
+            if conv_id not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(entry, dict) or entry.get("conversationId") != conv_id:
+                continue
+            workspace = entry.get("workspace")
+            if isinstance(workspace, str) and workspace and repo_root(Path(workspace)) == expected_root:
+                return True
     return False
 
 
@@ -775,7 +874,7 @@ def run_profile(profile, args):
     for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS"):
         env.pop(name, None)
     latest = session_file(project, account)
-    latest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_private_dir(latest.parent, state_dir)
     profile_root = accounts_root()
     env.update({
         "PATH": os.pathsep.join([str(bin_dir), env.get("PATH", os.defpath)]),
@@ -788,13 +887,15 @@ def run_profile(profile, args):
         "MULTI_AGENT_CLI_AGYS": str(library / "agys"),
         "MULTI_AGENT_CLI_SESSION_FILE": str(latest),
     })
+    if not allow_skip_permissions(env):
+        env["MULTI_AGENT_CLI_ASK_PERMISSIONS"] = "1"
     windows_browser = Path("/mnt/c/Windows/explorer.exe")
     if "BROWSER" not in env and windows_browser.is_file():
         env["BROWSER"] = str(windows_browser)
     os.chdir(project.repo)
     executable = str(library / "agys")
     lock_dir = state_dir / "profiles"
-    lock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    ensure_private_dir(lock_dir, state_dir)
     try:
         saved_id = latest.read_text(encoding="utf-8").strip()
     except FileNotFoundError:
@@ -802,7 +903,7 @@ def run_profile(profile, args):
     resume_flag = f"--conversation={saved_id}" if saved_id else ""
     resuming_saved = bool(resume_flag and resume_flag in args)
 
-    with (lock_dir / f"{project.id}.lock").open("a") as lock:
+    with _open_private_append(lock_dir / f"{project.id}.lock") as lock:
         for attempt in range(30):
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -812,6 +913,8 @@ def run_profile(profile, args):
                     raise RuntimeError(f"Project {project.id!r} is already running in the workbench") from error
                 time.sleep(0.1)
         reuse_account_login(project, account, projects, profile_root)
+        resolved_root = profile_root.resolve()
+        harden_profile_permissions(resolved_root / "profiles" / profile, resolved_root)
         os.set_inheritable(lock.fileno(), True)
         if resuming_saved:
             started = time.monotonic()
@@ -919,6 +1022,8 @@ def manage_projects():
         elif choice in ("2", "3"):
             project_id = input("Mã dự án > ").strip()
             account = input("Tài khoản > ").strip()
+            if not all((project_id, account)):
+                continue
             args = ["--allow" if choice == "2" else "--use", project_id, account]
         elif choice in ("4", "5", "6"):
             project_id = input("Mã dự án > ").strip()
@@ -1005,6 +1110,8 @@ def main():
     parser.add_argument("--conversation", metavar="CONV_ID", help="open a specific saved conversation with --open")
     parser.add_argument("--prepare", action="store_true", help="configure panes without attaching a client")
     parser.add_argument("--fresh", action="store_true", help="start new conversations in panes created by this call")
+    parser.add_argument("--dangerously-skip-permissions", action="store_true",
+                        help="opt in to Always Accept (--dangerously-skip-permissions) for panes created by this call")
     parser.add_argument("--close-current-pane", action="store_true", help="allow --assign, --remove, or --open to end the current project CLI")
     args = parser.parse_args()
     if args.count is not None and args.count < 1:
@@ -1030,8 +1137,9 @@ def main():
         print("\n".join(shared_directories()))
         return
 
-    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with (state_dir / "setup.lock").open("a") as lock:
+    skip_permissions = args.dangerously_skip_permissions or allow_skip_permissions()
+    ensure_private_dir(state_dir)
+    with _open_private_append(state_dir / "setup.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if args.share_dir or args.unshare_dir:
             directory = (args.share_dir or args.unshare_dir).expanduser().resolve()
@@ -1132,7 +1240,8 @@ def main():
             starting = start_server(env)
             workspace_id = find_workspace(env)
             if starting or workspace_id is None:
-                workspace_id = sync_panes(env, projects, starting, args.fresh, target_ids=None)
+                workspace_id = sync_panes(env, projects, starting, args.fresh, target_ids=None,
+                                          dangerously_skip_permissions=skip_permissions)
             if not args.prepare:
                 herdr(env, "workspace", "focus", workspace_id)
         else:
@@ -1195,16 +1304,13 @@ def main():
             if args.open:
                 open_project = next(item for item in projects if item.id == args.open)
                 pointer = session_file(open_project, open_project.profile)
-                pointer.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                ensure_private_dir(pointer.parent, state_dir)
                 if args.conversation:
                     conversations = list_project_conversations(open_project, open_project.profile, root, limit=500)
                     if not any(item["id"] == args.conversation for item in conversations) and not has_resumable_conversation(
                         root, open_project.runtime_profile(open_project.profile), args.conversation, open_project.repo
                     ):
                         raise ValueError("Không tìm thấy đoạn chat đã chọn trong dự án này.")
-                    write_text_private(pointer, args.conversation + "\n")
-                elif args.fresh:
-                    pointer.unlink(missing_ok=True)
                 if (args.conversation or args.fresh) and herdr(env, "status", "server", "--json")["running"]:
                     workspace_id = find_workspace(env)
                     if workspace_id:
@@ -1214,6 +1320,10 @@ def main():
                             if not args.close_current_pane:
                                 raise ValueError(f"Close the pane for {open_project.name} before switching its conversation")
                             close_project_pane(env, workspace_id, existing_pane["pane_id"], project_id=args.open)
+                if args.conversation:
+                    write_text_private(pointer, args.conversation + "\n")
+                elif args.fresh:
+                    pointer.unlink(missing_ok=True)
             if pane_to_close:
                 close_project_pane(env, workspace_id, pane_to_close[0], project_id=pane_to_close[1])
             save_projects(projects)
@@ -1223,7 +1333,8 @@ def main():
             if args.allow and args.prepare and not herdr(env, "status", "server", "--json")["running"]:
                 return
             starting = start_server(env)
-            workspace_id = sync_panes(env, projects, starting, args.fresh, target_ids=target_ids)
+            workspace_id = sync_panes(env, projects, starting, args.fresh, target_ids=target_ids,
+                                      dangerously_skip_permissions=skip_permissions)
             if args.open:
                 panes = herdr(env, "pane", "list", "--workspace", workspace_id)["panes"]
                 pane = match_panes(projects, panes, pane_bindings()).get(args.open)

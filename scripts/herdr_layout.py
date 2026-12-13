@@ -52,9 +52,11 @@ def _rpc(socket_path, request_id, method, params):
     if not line:
         raise RuntimeError(f"Herdr closed the connection during {method}")
     response = json.loads(line)
-    if "error" in response:
-        error = response["error"]
-        raise RuntimeError(f"Herdr {method} failed ({error['code']}): {error['message']}")
+    error = response.get("error")
+    if error:
+        if isinstance(error, dict):
+            raise RuntimeError(f"Herdr {method} failed ({error.get('code', 'unknown')}): {error.get('message', error)}")
+        raise RuntimeError(f"Herdr {method} failed: {error}")
     return response["result"]
 
 

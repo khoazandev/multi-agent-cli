@@ -158,13 +158,7 @@ impl Request {
             .output()
             .map_err(|error| format!("Không kết nối được Ubuntu WSL. {error}"))?;
         if !output.status.success() {
-            let message = String::from_utf8_lossy(&output.stderr).replace('\0', "");
-            let message = message.trim();
-            return Err(if message.is_empty() {
-                "Ubuntu WSL không trả về trạng thái. Kiểm tra bản cài Multi Agent CLI.".into()
-            } else {
-                message.to_owned()
-            });
+            return Err(wsl_error_message(&output.stderr, &output.stdout));
         }
         let snapshot: Snapshot = serde_json::from_slice(&output.stdout)
             .map_err(|error| format!("Không đọc được dữ liệu từ WSL. {error}"))?;
@@ -206,6 +200,17 @@ fn decode_wsl_output(bytes: &[u8]) -> String {
             .to_owned();
     }
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn wsl_error_message(stderr: &[u8], stdout: &[u8]) -> String {
+    for stream in [stderr, stdout] {
+        let decoded = decode_wsl_output(stream).replace('\0', "");
+        let trimmed = decoded.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_owned();
+        }
+    }
+    "Ubuntu WSL không trả về trạng thái. Kiểm tra bản cài Multi Agent CLI.".into()
 }
 
 fn env_override(name: &str) -> Option<String> {
@@ -335,12 +340,12 @@ fn focus_terminal_window(allow_any_wt: bool) -> bool {
                 return 1;
             }
             let class_len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
-            let title_len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
             let is_wt =
                 String::from_utf16_lossy(&class[..class_len.max(0) as usize]).contains("CASCADIA");
             if !is_wt {
                 return 1;
             }
+            let title_len = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
             let search = &mut *(context as *mut Search);
             let window_title = String::from_utf16_lossy(&title[..title_len.max(0) as usize]);
             let lower_title = window_title.to_ascii_lowercase();
@@ -478,5 +483,26 @@ mod tests {
                 "project-a".into(),
             ]
         );
+    }
+
+    #[test]
+    fn wsl_error_message_decodes_utf16_and_falls_back_to_stdout() {
+        let utf16_error: Vec<u8> = "Lỗi WSL: không tìm thấy distro\r\n"
+            .encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        assert_eq!(
+            wsl_error_message(&utf16_error, b""),
+            "Lỗi WSL: không tìm thấy distro"
+        );
+        assert_eq!(
+            wsl_error_message(b"", &utf16_error),
+            "Lỗi WSL: không tìm thấy distro"
+        );
+        assert_eq!(
+            wsl_error_message("Lỗi UTF-8 từ Python\n".as_bytes(), b""),
+            "Lỗi UTF-8 từ Python"
+        );
+        assert!(wsl_error_message(b"  ", b"").contains("Ubuntu WSL"));
     }
 }

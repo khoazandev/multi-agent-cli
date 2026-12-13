@@ -9,7 +9,7 @@ import subprocess
 
 def convert_repo(value):
     path = value.strip().replace("\\", "/")
-    if path.startswith("//?/UNC/"):
+    if path[:8].upper() == "//?/UNC/":
         path = "//" + path[8:]
     elif path.startswith("//?/"):
         path = path[4:]
@@ -22,8 +22,11 @@ def convert_repo(value):
             raise ValueError("Chọn thư mục Windows hoặc thư mục thuộc Ubuntu WSL.")
         path = "/" + parts[2]
     elif re.match(r"^[a-zA-Z]:/", path):
-        result = subprocess.run(["wslpath", "-a", "-u", path], text=True, capture_output=True,
-                                timeout=10, check=False)
+        try:
+            result = subprocess.run(["wslpath", "-a", "-u", path], text=True, capture_output=True,
+                                    timeout=10, check=False)
+        except FileNotFoundError as error:
+            raise ValueError("Không đọc được đường dẫn Windows này từ Ubuntu WSL.") from error
         if result.returncode:
             raise ValueError("Không đọc được đường dẫn Windows này từ Ubuntu WSL.")
         path = result.stdout.strip()
@@ -118,7 +121,7 @@ def desktop_main(workbench, arguments):
         while project_id in used:
             project_id = f"{slug}-{index}"
             index += 1
-        launch(workbench, "--add", project_id, "--name", args.name, "--repo", str(repo), "--profile", args.account)
+        launch(workbench, "--add", project_id, f"--name={args.name}", "--repo", str(repo), "--profile", args.account)
     elif args.action == "assign":
         validate_account(workbench, args.account)
         close_flag = ["--close-current-pane"] if args.close else []
@@ -136,6 +139,8 @@ def desktop_main(workbench, arguments):
         launch(workbench, "--open", args.project, *extra)
         env = workbench.server_environment()
         workspace = workbench.find_workspace(env)
+        if workspace is None:
+            raise RuntimeError("Pane chưa khởi động. Kiểm tra repo hoặc đăng nhập lại.")
         panes = workbench.herdr(env, "pane", "list", "--workspace", workspace)["panes"]
         pane = workbench.match_panes(workbench.load_projects(), panes, workbench.pane_bindings()).get(args.project)
         if pane is None:

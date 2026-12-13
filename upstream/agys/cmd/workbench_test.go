@@ -137,8 +137,22 @@ func TestDisplayProfileNameAndTokenCleanup(t *testing.T) {
 
 func TestWorkbenchAlwaysAcceptAndTrustedWorkspaces(t *testing.T) {
 	t.Setenv("MULTI_AGENT_CLI", "1")
+	t.Setenv("MULTI_AGENT_CLI_DANGEROUSLY_SKIP_PERMISSIONS", "")
 	t.Setenv("MULTI_AGENT_CLI_ASK_PERMISSIONS", "")
 
+	// Safe default: Always Accept must NOT be enabled unless explicitly opted in.
+	for _, tc := range [][]string{
+		nil,
+		{"--conversation=owned"},
+		{"--", "fix", "bug"},
+	} {
+		if got := EnsureWorkbenchPermissions(tc); !reflect.DeepEqual(got, tc) {
+			t.Fatalf("EnsureWorkbenchPermissions default(%v) = %v, want unchanged", tc, got)
+		}
+	}
+
+	// Explicit opt-in enables --dangerously-skip-permissions unless overridden.
+	t.Setenv("MULTI_AGENT_CLI_DANGEROUSLY_SKIP_PERMISSIONS", "1")
 	if got := EnsureWorkbenchPermissions(nil); !reflect.DeepEqual(got, []string{"--dangerously-skip-permissions"}) {
 		t.Fatalf("EnsureWorkbenchPermissions(nil) = %v", got)
 	}
@@ -170,6 +184,7 @@ func TestWorkbenchAlwaysAcceptAndTrustedWorkspaces(t *testing.T) {
 	if got := EnsureWorkbenchPermissions([]string{"--conversation=owned"}); !reflect.DeepEqual(got, []string{"--conversation=owned"}) {
 		t.Fatalf("EnsureWorkbenchPermissions outside workbench = %v", got)
 	}
+	t.Setenv("MULTI_AGENT_CLI_DANGEROUSLY_SKIP_PERMISSIONS", "")
 
 	home := t.TempDir()
 	t.Setenv("MULTI_AGENT_CLI", "1")

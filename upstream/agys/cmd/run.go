@@ -619,9 +619,14 @@ func EnsureDefaultModelAndEffortWithModel(args []string, defaultModel string) []
 }
 
 // EnsureWorkbenchPermissions enables Always Accept (--dangerously-skip-permissions)
-// by default for Multi Agent CLI sessions unless explicitly disabled or opted out.
+// for Multi Agent CLI sessions only when explicitly opted in via
+// MULTI_AGENT_CLI_DANGEROUSLY_SKIP_PERMISSIONS=1 (and not overridden by
+// MULTI_AGENT_CLI_ASK_PERMISSIONS=1 or --sandbox).
 func EnsureWorkbenchPermissions(args []string) []string {
-	if !profile.IsWorkbenchMode() || os.Getenv("MULTI_AGENT_CLI_ASK_PERMISSIONS") == "1" || isAgySubcommandCall(args) {
+	if !profile.IsWorkbenchMode() ||
+		os.Getenv("MULTI_AGENT_CLI_DANGEROUSLY_SKIP_PERMISSIONS") != "1" ||
+		os.Getenv("MULTI_AGENT_CLI_ASK_PERMISSIONS") == "1" ||
+		isAgySubcommandCall(args) {
 		return args
 	}
 	dashIdx := -1

@@ -25,7 +25,7 @@ cd multi-agent-cli
 bash install.sh
 ```
 
-The installer checks Herdr against a pinned SHA-256 hash and builds the workbench copy of `agys` from source. If needed it downloads a checksum-verified Go toolchain and obtains `agy` from Google's official installer. Workbench binaries are installed under `~/.local/lib/multi-agent-cli`.
+The installer checks Herdr against a pinned SHA-256 hash and builds the workbench copy of `agys` from source. If needed it downloads a checksum-verified Go toolchain. If `agy` is not yet installed, `install.sh` prints Google's external installer URL (`https://antigravity.google/cli/install.sh`) and asks for confirmation before downloading and running it (pass `bash install.sh --yes` or `-y` for non-interactive installs). Workbench binaries are installed under `~/.local/lib/multi-agent-cli`.
 
 ## Upgrade an existing workbench
 
@@ -67,7 +67,12 @@ The first profile is active by default. To add another allowed account to an exi
 
 The workbench automatically resumes the conversation last reported by its hook for the selected project and account. Use `agy-herdr-projects --history <id>` (or the **Lịch sử** button in the desktop app) to list all saved conversations for a project and reopen any previous conversation with `agy-herdr-projects --open <id> --conversation <conv-id> --close-current-pane`. Workbench resume checks account ownership and the exact repository, and starts new conversations for profiles with no saved pointer. If a saved conversation was deleted or lacks usable metadata, run `agy-herdr-projects --fresh --prepare` to start a new conversation in the missing pane. Use `agy-herdr-projects --stop` after saving your work if you want to stop the upgraded server.
 
-`agys` stores Google credentials on disk. Multi Agent CLI launches sessions with Always Accept (`--dangerously-skip-permissions`) enabled by default and trusts each project's repository (plus configured shared folders) inside its isolated profile `settings.json`; set `MULTI_AGENT_CLI_ASK_PERMISSIONS=1` or pass `--sandbox` to require interactive permission prompts. The workbench keeps new trust changes within each profile and turns off background updates for its copy of `agys`. Trust entries from an earlier installation are preserved for review. Profiles in the same Linux user account separate local state. Code with that user's filesystem permissions can still access the other profiles and edit shared skills.
+## Security and permissions
+
+- **Interactive permission prompts by default**: Multi Agent CLI does **not** enable Always Accept (`--dangerously-skip-permissions`) by default. Each session asks for confirmation before running sensitive tool actions. It still records each project's repository (plus configured shared folders) in its isolated profile `settings.json`, keeps new trust changes within each profile, and disables background updates for its copy of `agys`. Trust entries from an earlier installation are preserved for review.
+- **Opting in to Always Accept (prompt injection risk)**: To explicitly opt in to `--dangerously-skip-permissions` for newly opened panes, pass `--dangerously-skip-permissions` (for example, `agy-herdr-projects --open <id> --dangerously-skip-permissions`) or set `MULTI_AGENT_CLI_DANGEROUSLY_SKIP_PERMISSIONS=1` in the environment. Setting `MULTI_AGENT_CLI_ASK_PERMISSIONS=1` or passing `--sandbox` always forces interactive permission prompts and overrides opt-in.
+  > **Warning — Prompt injection risk**: Enabling `--dangerously-skip-permissions` allows the agent to execute shell commands, edit or delete files, and make network calls without confirmation. Untrusted repository files, git history, issues/PRs, web pages, or tool outputs can contain prompt injection payloads that hijack the agent into running arbitrary commands or exfiltrating local secrets (including OAuth tokens stored in other profiles under the same Linux user account). Only opt in inside trusted or disposable environments where unattended execution is acceptable.
+- **Credential and profile file permissions**: `agys` stores Google OAuth credentials on disk. The workbench creates and enforces `0700` on profile, credential, and state directories and `0600` on credential and profile configuration files. Profiles under the same Linux user account still share OS user privileges, so code running as that user can access other profiles and edit shared skills.
 
 ## Upstream source and licenses
 
